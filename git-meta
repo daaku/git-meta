@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# preserve owner, group, permissions
+
+META_FILE='.gitmeta'
+STAT_FORMAT='%U %G %a %n'
+
+do_gen() {
+  local FILES=''
+  while IFS= read -r -d $'\0' path; do
+    if [ -f "$path" ]; then
+      FILES+="$path\0"
+    fi
+
+    # keep popping slashes while we have some to keep finding parent dirs
+    while [[ "$path" == */* ]]; do
+      path="${path%/*}"
+      FILES+="$path\0"
+    done
+  done < <(git ls-files -z --cached --others --exclude-standard)
+
+  # sort, unique and then xargs to handle null terminated strings to
+  # correctly handle spaces and other unexpected characters in file names.
+  echo -n -e "$FILES" | sort -z -u | xargs -0 stat --format="$STAT_FORMAT"
+}
+
+do_save() {
+  do_gen >"$META_FILE"
+}
+
+do_restore() {
+  # batch read current stat for all files
+  local FILES=''
+  while read -r user group mode path; do
+    if [ -d "$path" ] || [ -f "$path" ]; then
+      FILES+="$path\0"
+    fi
+  done <"$META_FILE"
+  EXISTING=$(echo -n -e "$FILES" | xargs -0 stat --format="$STAT_FORMAT")
+
+  # apply changes only to those files where necessary
+  while IFS=$'\t' read -r existing_line stored_line; do
+    if [ "$existing_line" != "$stored_line" ]; then
+      read -r user group mode path <<<"$stored_line"
+      chown "$user:$group" "$path"
+      chmod "$mode" "$path"
+    fi
+  done < <(paste <(echo "$EXISTING") "$META_FILE")
+}
+
+do_() {
+  echo "usage: $0 [gen|save|restore]"
+  exit 1
+}
+
+do_$1
